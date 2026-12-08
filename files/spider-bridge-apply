@@ -58,17 +58,21 @@ validate_bridge_engine() {
 validate_upstream_scheme() {
   local value="$1"
   case "$value" in
-    socks5) ;;
-    *) die "SPIDER_UPSTREAM_SCHEME must be socks5. This bridge is GOST-only." ;;
+    http|https|socks5) ;;
+    *) die "SPIDER_UPSTREAM_SCHEME must be http, https, or socks5" ;;
   esac
 }
 
 validate_engine_upstream_pair() {
-  [[ "$BRIDGE_ENGINE" == "gost" && "$SPIDER_UPSTREAM_SCHEME" == "socks5" ]] || die "Spider Bridge now requires GOST with SOCKS5 upstream."
+  [[ "$BRIDGE_ENGINE" == "gost" ]] || die "Spider Bridge requires GOST engine."
 }
 
 default_upstream_port() {
-  printf '8887\n'
+  case "${1:-http}" in
+    https) printf '8889\n' ;;
+    socks5) printf '8887\n' ;;
+    *) printf '8888\n' ;;
+  esac
 }
 
 validate_proxy_type() {
@@ -105,10 +109,7 @@ build_upstream_password() {
   fi
 
   if [[ -n "${SPIDER_COUNTRY_CODE:-}" ]]; then
-    local country_value="$SPIDER_COUNTRY_CODE"
-    if [[ "${SPIDER_COUNTRY_PARAM:-country_code}" == "country" ]]; then
-      country_value="${country_value,,}"
-    fi
+    local country_value="${SPIDER_COUNTRY_CODE,,}"
     if [[ -n "$password" ]]; then
       password="${password}&"
     fi
@@ -152,7 +153,7 @@ open_ufw_port() {
 
 write_gost_service() {
   local upstream_password="$1"
-  local upstream_scheme="${SPIDER_UPSTREAM_SCHEME:-socks5}"
+  local upstream_scheme="${SPIDER_UPSTREAM_SCHEME:-http}"
   local upstream_host="${SPIDER_UPSTREAM_HOST:-proxy.spider.cloud}"
   local upstream_port="${SPIDER_UPSTREAM_PORT:-}"
 
@@ -202,11 +203,11 @@ main() {
   : "${LOCAL_PROXY_USER:?LOCAL_PROXY_USER is required}"
   : "${LOCAL_PROXY_PASS:?LOCAL_PROXY_PASS is required}"
   : "${LOCAL_PROXY_PORT:=3128}"
-  : "${SPIDER_PROXY_TYPE:=residential}"
+  : "${SPIDER_PROXY_TYPE:=default}"
   : "${SPIDER_COUNTRY_CODE:=US}"
   : "${SPIDER_COUNTRY_PARAM:=country_code}"
   : "${SPIDER_EXTRA_PARAMS:=}"
-  : "${SPIDER_UPSTREAM_SCHEME:=socks5}"
+  : "${SPIDER_UPSTREAM_SCHEME:=http}"
 
   BRIDGE_ENGINE="${BRIDGE_ENGINE,,}"
   if [[ "$BRIDGE_ENGINE" != "gost" ]]; then
@@ -214,11 +215,12 @@ main() {
   fi
   SPIDER_PROXY_TYPE="${SPIDER_PROXY_TYPE,,}"
   SPIDER_UPSTREAM_SCHEME="${SPIDER_UPSTREAM_SCHEME,,}"
-  if [[ "$SPIDER_UPSTREAM_SCHEME" != "socks5" ]]; then
-    SPIDER_UPSTREAM_SCHEME="socks5"
-  fi
-  if [[ -z "${SPIDER_UPSTREAM_PORT:-}" || "$SPIDER_UPSTREAM_PORT" == "8888" || "$SPIDER_UPSTREAM_PORT" == "8889" ]]; then
-    SPIDER_UPSTREAM_PORT="8887"
+  case "$SPIDER_UPSTREAM_SCHEME" in
+    http|https|socks5) ;;
+    *) SPIDER_UPSTREAM_SCHEME="http" ;;
+  esac
+  if [[ -z "${SPIDER_UPSTREAM_PORT:-}" ]]; then
+    SPIDER_UPSTREAM_PORT="$(default_upstream_port "$SPIDER_UPSTREAM_SCHEME")"
   fi
   if [[ "$SPIDER_PROXY_TYPE" == "datacenter" ]]; then
     SPIDER_PROXY_TYPE="isp"

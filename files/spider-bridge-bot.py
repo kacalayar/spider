@@ -28,7 +28,7 @@ USERS_FILE = os.path.join(STATE_DIR, "users.json")
 BOT_SERVICE_NAME = "spider-bridge-bot"
 GOST_SERVICE_NAME = "spider-bridge-proxy"
 USER_SERVICE_PREFIX = "spider-bridge-user"
-COUNTRY_SOURCE_URL = "https://spider.cloud/proxy-locations"
+COUNTRY_SOURCE_URL = "https://spider.cloud/proxy-locations/"
 COUNTRY_CACHE_TTL_SECONDS = 24 * 60 * 60
 COUNTRY_PAGE_SIZE = 40
 USER_PORT_START = 32000
@@ -99,9 +99,9 @@ Perintah:
 /setusercountry off - default Spider untuk user baru
 /setusercountry USER_ID SG - ubah country user rental
 /setcountryparam country_code - pilih parameter country_code atau country
-/setproxy residential - ubah pool Spider, pakai default untuk tanpa proxy=...
+/setproxy default - ubah pool Spider (default tanpa proxy=..., atau residential/mobile/isp)
 /setengine gost - pastikan engine GOST
-/setupstream socks5 - pastikan upstream Spider SOCKS5
+/setupstream http - ubah upstream Spider (http 8888, https 8889, socks5 8887)
 /showproxy - tampilkan format ip:port:user:pass
 /test - test proxy lokal via Spider
 /testurl https://example.com - test URL real lewat proxy lokal
@@ -477,11 +477,11 @@ def user_config_env(env, record):
     data["LOCAL_PROXY_USER"] = record.get("username", "")
     data["LOCAL_PROXY_PASS"] = record.get("password", "")
     data["LOCAL_PROXY_PORT"] = str(record.get("port", ""))
-    data["SPIDER_PROXY_TYPE"] = record.get("pool") or env.get("SPIDER_PROXY_TYPE", "residential")
+    data["SPIDER_PROXY_TYPE"] = record.get("pool") or env.get("SPIDER_PROXY_TYPE", "default")
     data["SPIDER_COUNTRY_CODE"] = record.get("country", "")
     data["SPIDER_COUNTRY_PARAM"] = record.get("country_param") or env.get("SPIDER_COUNTRY_PARAM", "country_code")
-    data["SPIDER_UPSTREAM_SCHEME"] = "socks5"
-    data["SPIDER_UPSTREAM_PORT"] = "8887"
+    data["SPIDER_UPSTREAM_SCHEME"] = upstream_scheme(env)
+    data["SPIDER_UPSTREAM_PORT"] = upstream_port(env)
     return data
 
 
@@ -495,9 +495,11 @@ def write_user_service(env, user_id, record):
     local_pass = urllib.parse.quote(cfg.get("LOCAL_PROXY_PASS", ""), safe="")
     spider_user = urllib.parse.quote(cfg.get("SPIDER_API_KEY", ""), safe="")
     spider_pass = urllib.parse.quote(spider_password(cfg), safe="")
+    scheme = upstream_scheme(cfg)
+    port = upstream_port(cfg)
     upstream_host = cfg.get("SPIDER_UPSTREAM_HOST", "proxy.spider.cloud")
     local_url = f"http://{local_user}:{local_pass}@0.0.0.0:{cfg.get('LOCAL_PROXY_PORT')}"
-    upstream_url = f"socks5://{spider_user}:{spider_pass}@{upstream_host}:8887"
+    upstream_url = f"{scheme}://{spider_user}:{spider_pass}@{upstream_host}:{port}"
     expires_at = int(record.get("expires_at", 0) or 0)
     exec_start_pre = ""
     if expires_at > 0:
@@ -616,11 +618,24 @@ def clean_country_name(code, value):
 
 def extract_country_names(body):
     names = {}
-    for match in re.finditer(r"<a\b[^>]*\bcountry=([a-z]{2})\b[^>]*>(.*?)</a>", body, re.IGNORECASE | re.DOTALL):
+    # Current Spider Astro layout:
+    # <a ... href=/proxy-locations/united-states/ ...><span>US </span><span>United States</span></a>
+    for match in re.finditer(
+        r"""<a\b[^>]*href=["']?/proxy-locations/[^"'\s>]+["']?[^>]*>\s*<span[^>]*>\s*([A-Za-z]{2})\s*</span>\s*<span[^>]*>(.*?)</span>\s*</a>""",
+        body,
+        re.IGNORECASE | re.DOTALL,
+    ):
         code = match.group(1).upper()
         name = clean_country_name(code, match.group(2))
         if name:
             names[code] = name
+    # Legacy fallback: <a ... country=us ...>...</a>
+    if len(names) < 20:
+        for match in re.finditer(r"<a\b[^>]*\bcountry=([a-z]{2})\b[^>]*>(.*?)</a>", body, re.IGNORECASE | re.DOTALL):
+            code = match.group(1).upper()
+            name = clean_country_name(code, match.group(2))
+            if name and code not in names:
+                names[code] = name
     return names
 
 
@@ -869,7 +884,7 @@ def valid_bridge_engine(value):
 
 
 def valid_upstream_scheme(value):
-    return value == "socks5"
+    return value in {"http", "https", "socks5"}
 
 
 def valid_test_url(value):
@@ -900,7 +915,7 @@ def normalize_proxy_host_arg(value):
 
 
 def default_upstream_port(scheme):
-    return "8887"
+    return {"http": "8888", "https": "8889", "socks5": "8887"}.get((scheme or "http").lower(), "8888")
 
 
 def bridge_engine(env):
@@ -908,14 +923,13 @@ def bridge_engine(env):
 
 
 def upstream_scheme(env):
-    return "socks5"
+    scheme = (env.get("SPIDER_UPSTREAM_SCHEME") or "http").strip().lower()
+    return scheme if valid_upstream_scheme(scheme) else "http"
 
 
 def upstream_port(env):
-    port = env.get("SPIDER_UPSTREAM_PORT") or default_upstream_port(upstream_scheme(env))
-    if port in {"8888", "8889"}:
-        return "8887"
-    return port
+    port = (env.get("SPIDER_UPSTREAM_PORT") or "").strip()
+    return port or default_upstream_port(upstream_scheme(env))
 
 
 def upstream_endpoint(env):
@@ -925,7 +939,7 @@ def upstream_endpoint(env):
 
 
 def spider_password(env):
-    proxy_type = env.get("SPIDER_PROXY_TYPE", "residential").lower()
+    proxy_type = env.get("SPIDER_PROXY_TYPE", "default").lower()
     if proxy_type == "datacenter":
         proxy_type = "isp"
 
@@ -936,7 +950,7 @@ def spider_password(env):
     country = env.get("SPIDER_COUNTRY_CODE", "")
     country_param = env.get("SPIDER_COUNTRY_PARAM", "country_code")
     if country:
-        country_value = country.lower() if country_param == "country" else country.upper()
+        country_value = country.lower()
         parts.append(f"{country_param}={country_value}")
 
     extra = env.get("SPIDER_EXTRA_PARAMS", "")
@@ -2065,7 +2079,7 @@ def status_text(env):
 {format_spider_credits(balance)}
 
 🔐 Local user: <code>{escape(env.get("LOCAL_PROXY_USER", ""))}</code>
-🧬 Spider pool: <code>{escape(env.get("SPIDER_PROXY_TYPE", "residential"))}</code>
+🧬 Spider pool: <code>{escape(env.get("SPIDER_PROXY_TYPE", "default"))}</code>
 📍 Spider country: <code>{escape(country)}</code>
 🏷️ Spider country param: <code>{escape(env.get("SPIDER_COUNTRY_PARAM", "country_code"))}</code>
 """
@@ -2095,7 +2109,7 @@ Exit IP: <code>{escape(exit_line)}</code>
 {format_fraud_score(fraud)}
 
 Local user: <code>{escape(cfg.get("LOCAL_PROXY_USER", ""))}</code>
-Spider pool: <code>{escape(cfg.get("SPIDER_PROXY_TYPE", "residential"))}</code>
+Spider pool: <code>{escape(cfg.get("SPIDER_PROXY_TYPE", "default"))}</code>
 Spider country: <code>{escape(country)}</code>
 """
 
@@ -2130,7 +2144,7 @@ ADMIN_COMMANDS = [
         {"command": "setcountryparam", "description": "Set country or country_code param"},
         {"command": "setproxy", "description": "Set Spider pool"},
         {"command": "setengine", "description": "Ensure GOST engine"},
-        {"command": "setupstream", "description": "Ensure Spider SOCKS5 upstream"},
+        {"command": "setupstream", "description": "Set Spider upstream (http/https/socks5)"},
         {"command": "showproxy", "description": "Show ip:port:user:pass"},
         {"command": "test", "description": "Test local proxy"},
         {"command": "testurl", "description": "Test a real URL through local proxy"},
@@ -2343,8 +2357,9 @@ def handle_set_engine(token, chat, env, args):
         return
 
     env["BRIDGE_ENGINE"] = "gost"
-    env["SPIDER_UPSTREAM_SCHEME"] = "socks5"
-    env["SPIDER_UPSTREAM_PORT"] = default_upstream_port("socks5")
+    scheme = upstream_scheme(env)
+    env["SPIDER_UPSTREAM_SCHEME"] = scheme
+    env["SPIDER_UPSTREAM_PORT"] = upstream_port(env)
 
     save_env(env)
     send_message(token, chat, "Engine disimpan sebagai <code>gost</code>. Apply berjalan di background...")
@@ -2358,20 +2373,17 @@ def handle_set_engine(token, chat, env, args):
 
 def handle_set_upstream(token, chat, env, args):
     if not args:
-        send_message(token, chat, "Contoh: <code>/setupstream socks5</code>")
+        send_message(token, chat, "Contoh: <code>/setupstream http</code> atau <code>/setupstream http 8888</code> atau <code>/setupstream socks5 8887</code>")
         return
 
     scheme = args[0].lower()
     if not valid_upstream_scheme(scheme):
-        send_message(token, chat, "Upstream scheme hanya <code>socks5</code>. GOST bridge memakai Spider SOCKS5 <code>8887</code>.")
+        send_message(token, chat, "Upstream scheme harus <code>http</code>, <code>https</code>, atau <code>socks5</code>.")
         return
 
     port = args[1] if len(args) > 1 else default_upstream_port(scheme)
     if not valid_port(port):
         send_message(token, chat, "Port upstream harus angka 1-65535.")
-        return
-    if port in {"8888", "8889"}:
-        send_message(token, chat, "Port upstream Spider untuk GOST harus <code>8887</code>, bukan <code>8888</code> atau <code>8889</code>.")
         return
 
     env["SPIDER_UPSTREAM_SCHEME"] = scheme
@@ -2477,7 +2489,7 @@ def normalize_telegram_name(value):
 def parse_user_options(env, tokens):
     options = {
         "country": env.get("USER_DEFAULT_COUNTRY_CODE", env.get("SPIDER_COUNTRY_CODE", "US")),
-        "pool": env.get("SPIDER_PROXY_TYPE", "residential"),
+        "pool": env.get("SPIDER_PROXY_TYPE", "default"),
         "country_param": env.get("SPIDER_COUNTRY_PARAM", "country_code"),
         "username": "",
         "password": "",

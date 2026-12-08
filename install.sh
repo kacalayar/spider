@@ -52,13 +52,13 @@ Options:
   --country VALUE              Spider country code, default: US, use off for default
   --user-default-country VALUE Default country for new rental users, use off for Spider default
   --country-param VALUE        Spider country parameter: country_code or country, default: country_code
-  --pool VALUE                 Spider proxy pool, default: residential, use default to omit proxy=...
+  --pool VALUE                 Spider proxy pool, default: default (omit proxy=...; or residential/mobile/isp)
   --vps-public-ip VALUE        Public IP shown by /showproxy, default: auto-detect
   --extra-param VALUE          Optional single extra Spider password param, example: session=abc
   --repo-raw-url VALUE         Raw GitHub base URL for remote install files
-  --spider-upstream-scheme VALUE  Spider upstream scheme, only socks5 is supported
+  --spider-upstream-scheme VALUE  Spider upstream scheme: http (default), https, or socks5
   --spider-upstream-host VALUE    Spider upstream host, default: proxy.spider.cloud
-  --spider-upstream-port VALUE    Spider upstream port, default: 8887
+  --spider-upstream-port VALUE    Spider upstream port, default: 8888 (http), 8889 (https), 8887 (socks5)
   --swap-size-gb VALUE         Swap file size in GB, default: 2, use 0 to skip
   --swap-file VALUE            Swap file path, default: /swapfile
   --no-swap                    Do not create or enable a swap file
@@ -184,30 +184,27 @@ validate_bridge_engine() {
 validate_upstream_scheme() {
   local value="$1"
   case "$value" in
-    socks5) ;;
-    *) die "SPIDER_UPSTREAM_SCHEME must be socks5. This installer is GOST-only." ;;
+    http|https|socks5) ;;
+    *) die "SPIDER_UPSTREAM_SCHEME must be http, https, or socks5" ;;
   esac
 }
 
 validate_engine_upstream_pair() {
-  [[ "$BRIDGE_ENGINE" == "gost" && "$SPIDER_UPSTREAM_SCHEME" == "socks5" ]] || die "Spider Bridge now requires GOST with SOCKS5 upstream."
+  [[ "$BRIDGE_ENGINE" == "gost" ]] || die "Spider Bridge requires GOST engine."
 }
 
 default_upstream_port() {
-  printf '8887\n'
+  case "${1:-http}" in
+    https) printf '8889\n' ;;
+    socks5) printf '8887\n' ;;
+    *) printf '8888\n' ;;
+  esac
 }
 
 validate_upstream_host() {
   local value="$1"
   [[ -n "$value" ]] || die "SPIDER_UPSTREAM_HOST cannot be empty"
   [[ "$value" != *[[:space:]]* ]] || die "SPIDER_UPSTREAM_HOST cannot contain whitespace"
-}
-
-validate_spider_socks_port() {
-  local value="$1"
-  case "$value" in
-    8888|8889) die "Spider Bridge now uses GOST SOCKS5 upstream on port 8887, not $value." ;;
-  esac
 }
 
 validate_proxy_type() {
@@ -384,7 +381,6 @@ validate_values() {
   validate_engine_upstream_pair
   validate_upstream_host "$SPIDER_UPSTREAM_HOST"
   validate_port "$SPIDER_UPSTREAM_PORT"
-  validate_spider_socks_port "$SPIDER_UPSTREAM_PORT"
   validate_admin_ids "$TELEGRAM_ADMIN_IDS"
   validate_extra_param "$SPIDER_EXTRA_PARAMS"
   validate_swap_size "$SWAP_SIZE_GB"
@@ -702,7 +698,7 @@ main() {
   prompt_if_empty LOCAL_PROXY_USER "Local proxy username" "proxyuser" 0 1
   prompt_if_empty LOCAL_PROXY_PASS "Local proxy password" "$generated_pass" 0 1
   prompt_if_empty LOCAL_PROXY_PORT "Local proxy port" "3128" 0 1
-  prompt_if_empty SPIDER_PROXY_TYPE "Spider proxy pool" "residential" 0 1
+  prompt_if_empty SPIDER_PROXY_TYPE "Spider proxy pool (default omits proxy=...)" "default" 0 1
   prompt_if_empty SPIDER_COUNTRY_CODE "Spider country code, or off" "US" 0 0
   prompt_if_empty SWAP_SIZE_GB "Swap size in GB (0 to skip)" "2" 0 0
 
@@ -713,13 +709,12 @@ main() {
   fi
 
   if [[ "$UPSTREAM_SCHEME_SET" == "0" ]]; then
-    SPIDER_UPSTREAM_SCHEME="socks5"
-  elif [[ "${SPIDER_UPSTREAM_SCHEME,,}" != "socks5" ]]; then
-    die "Only --spider-upstream-scheme socks5 is supported now."
-  fi
-
-  if [[ "$UPSTREAM_PORT_SET" == "0" ]]; then
-    SPIDER_UPSTREAM_PORT="8887"
+    if [[ -z "$SPIDER_UPSTREAM_SCHEME" || "${SPIDER_UPSTREAM_SCHEME,,}" == "socks5" ]]; then
+      SPIDER_UPSTREAM_SCHEME="http"
+      if [[ "$UPSTREAM_PORT_SET" == "0" && "${SPIDER_UPSTREAM_PORT:-}" == "8887" ]]; then
+        SPIDER_UPSTREAM_PORT="8888"
+      fi
+    fi
   fi
 
   if [[ -z "$SPIDER_UPSTREAM_PORT" ]]; then
