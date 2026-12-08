@@ -34,16 +34,16 @@ COUNTRY_PAGE_SIZE = 40
 USER_PORT_START = 32000
 USER_PORT_END = 32999
 HTTPS_IP_CHECK_URLS = [
+    ("httpbin.org", "https://httpbin.org/ip"),
+    ("cloudflare.trace", "https://www.cloudflare.com/cdn-cgi/trace"),
     ("api.ipify", "https://api.ipify.org?format=json"),
     ("icanhazip", "https://icanhazip.com"),
-    ("ident.me", "https://ident.me"),
-    ("checkip.amazonaws", "https://checkip.amazonaws.com"),
 ]
 HTTP_IP_CHECK_URLS = [
+    ("httpbin.org", "http://httpbin.org/ip"),
+    ("cloudflare.trace", "http://www.cloudflare.com/cdn-cgi/trace"),
     ("api.ipify", "http://api.ipify.org?format=json"),
     ("icanhazip", "http://icanhazip.com"),
-    ("ident.me", "http://ident.me"),
-    ("checkip.amazonaws", "http://checkip.amazonaws.com"),
 ]
 FRAUD_CHECK_URL_TEMPLATE = "https://proxycheck.io/v2/{ip}?risk=1&vpn=1&asn=1&node=1&time=1"
 SPIDER_CREDITS_URL = "https://api.spider.cloud/data/credits"
@@ -1512,11 +1512,15 @@ def parse_http_response(data):
 def extract_ip_from_body(body):
     if not body:
         return ""
+    trace_match = re.search(r"(?m)^ip=([^\s]+)", body)
+    if trace_match:
+        return trace_match.group(1).strip()
     try:
         payload = json.loads(body)
-        ip = str(payload.get("ip", "")).strip()
-        if ip:
-            return ip
+        if isinstance(payload, dict):
+            raw = str(payload.get("ip") or payload.get("origin") or "").strip()
+            if raw:
+                return raw.split(",")[0].strip()
     except json.JSONDecodeError:
         pass
 
