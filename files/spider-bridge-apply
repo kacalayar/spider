@@ -5,6 +5,7 @@ ENV_FILE="/etc/spider-bridge/config.env"
 SQUID_CONF="/etc/squid/squid.conf"
 GOST_SERVICE="/etc/systemd/system/spider-bridge-proxy.service"
 GOST_BIN="/usr/local/bin/gost"
+DEFAULT_SPIDER_BYPASS_DOMAINS=".ipify.org,.icanhazip.com,.ident.me,checkip.amazonaws.com,.ifconfig.me,.ifconfig.co,.ifconfig.io,.ipinfo.io,.ip-api.com,.ipapi.co,.ipwhois.io,.ipwho.is,.myip.com,.whatismyip.com,.whatismyipaddress.com,.ipecho.net,.myexternalip.com,.seeip.org,.ip.sb,.2ip.ru,.ipleak.net,.whoer.net,.browserleaks.com,.pixelscan.net,.scamalytics.com,.proxycheck.io,.ipqualityscore.com,.abuseipdb.com,.httpbin.org"
 
 die() {
   printf 'ERROR: %s\n' "$*" >&2
@@ -94,7 +95,7 @@ load_env() {
   while IFS='=' read -r key value || [[ -n "$key" ]]; do
     [[ -n "$key" && "$key" != \#* ]] || continue
     case "$key" in
-      BRIDGE_ENGINE|SPIDER_API_KEY|SPIDER_PROXY_TYPE|SPIDER_COUNTRY_CODE|SPIDER_COUNTRY_PARAM|SPIDER_EXTRA_PARAMS|SPIDER_UPSTREAM_SCHEME|SPIDER_UPSTREAM_HOST|SPIDER_UPSTREAM_PORT|LOCAL_PROXY_USER|LOCAL_PROXY_PASS|LOCAL_PROXY_PORT)
+      BRIDGE_ENGINE|SPIDER_API_KEY|SPIDER_PROXY_TYPE|SPIDER_COUNTRY_CODE|SPIDER_COUNTRY_PARAM|SPIDER_EXTRA_PARAMS|SPIDER_UPSTREAM_SCHEME|SPIDER_UPSTREAM_HOST|SPIDER_UPSTREAM_PORT|SPIDER_BYPASS_DOMAINS|LOCAL_PROXY_USER|LOCAL_PROXY_PASS|LOCAL_PROXY_PORT)
         printf -v "$key" '%s' "$value"
         ;;
     esac
@@ -161,7 +162,7 @@ write_gost_service() {
     upstream_port="$(default_upstream_port "$upstream_scheme")"
   fi
 
-  local local_user local_pass spider_user spider_pass local_url upstream_url
+  local local_user local_pass spider_user spider_pass local_url upstream_url bypass_domains
   local systemd_local_url systemd_upstream_url
   local_user="$(urlencode_component "$LOCAL_PROXY_USER")"
   local_pass="$(urlencode_component "$LOCAL_PROXY_PASS")"
@@ -169,6 +170,13 @@ write_gost_service() {
   spider_pass="$(urlencode_component "$upstream_password")"
   local_url="http://${local_user}:${local_pass}@0.0.0.0:${LOCAL_PROXY_PORT}"
   upstream_url="${upstream_scheme}://${spider_user}:${spider_pass}@${upstream_host}:${upstream_port}"
+  bypass_domains="${SPIDER_BYPASS_DOMAINS:-$DEFAULT_SPIDER_BYPASS_DOMAINS}"
+  case "${bypass_domains,,}" in
+    ""|off|none|-) bypass_domains="" ;;
+  esac
+  if [[ -n "$bypass_domains" ]]; then
+    upstream_url="${upstream_url}?bypass=${bypass_domains}"
+  fi
   systemd_local_url="$(systemd_escape_percent "$local_url")"
   systemd_upstream_url="$(systemd_escape_percent "$upstream_url")"
 

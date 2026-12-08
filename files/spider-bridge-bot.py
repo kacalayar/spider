@@ -48,6 +48,17 @@ DIRECT_VPS_IP_URLS = [
     ("api.ipify", "https://api.ipify.org?format=json"),
     ("icanhazip", "https://icanhazip.com"),
 ]
+# Domains routed direct via VPS by GOST hop-level bypass (?bypass=...) so
+# client IP-lookup/trace checks never hit proxy.spider.cloud (EULA-safe).
+DEFAULT_SPIDER_BYPASS_DOMAINS = (
+    ".ipify.org,.icanhazip.com,.ident.me,checkip.amazonaws.com,"
+    ".ifconfig.me,.ifconfig.co,.ifconfig.io,.ipinfo.io,.ip-api.com,"
+    ".ipapi.co,.ipwhois.io,.ipwho.is,.myip.com,.whatismyip.com,"
+    ".whatismyipaddress.com,.ipecho.net,.myexternalip.com,.seeip.org,"
+    ".ip.sb,.2ip.ru,.ipleak.net,.whoer.net,.browserleaks.com,"
+    ".pixelscan.net,.scamalytics.com,.proxycheck.io,.ipqualityscore.com,"
+    ".abuseipdb.com,.httpbin.org"
+)
 FRAUD_CHECK_URL_TEMPLATE = "https://proxycheck.io/v2/{ip}?risk=1&vpn=1&asn=1&node=1&time=1"
 SPIDER_CREDITS_URL = "https://api.spider.cloud/data/credits"
 TELEGRAM_SAFE_TEXT_LIMIT = 3500
@@ -80,6 +91,7 @@ ENV_KEYS = [
     "SPIDER_UPSTREAM_SCHEME",
     "SPIDER_UPSTREAM_HOST",
     "SPIDER_UPSTREAM_PORT",
+    "SPIDER_BYPASS_DOMAINS",
     "LOCAL_PROXY_USER",
     "LOCAL_PROXY_PASS",
     "LOCAL_PROXY_PORT",
@@ -492,6 +504,13 @@ def systemd_escape_percent(value):
     return str(value).replace("%", "%%")
 
 
+def spider_bypass_domains(env):
+    raw = (env.get("SPIDER_BYPASS_DOMAINS") or "").strip()
+    if raw.lower() in {"off", "none", "-"}:
+        return ""
+    return raw or DEFAULT_SPIDER_BYPASS_DOMAINS
+
+
 def write_user_service(env, user_id, record):
     cfg = user_config_env(env, record)
     local_user = urllib.parse.quote(cfg.get("LOCAL_PROXY_USER", ""), safe="")
@@ -503,6 +522,9 @@ def write_user_service(env, user_id, record):
     upstream_host = cfg.get("SPIDER_UPSTREAM_HOST", "proxy.spider.cloud")
     local_url = f"http://{local_user}:{local_pass}@0.0.0.0:{cfg.get('LOCAL_PROXY_PORT')}"
     upstream_url = f"{scheme}://{spider_user}:{spider_pass}@{upstream_host}:{port}"
+    bypass = spider_bypass_domains(cfg)
+    if bypass:
+        upstream_url = f"{upstream_url}?bypass={bypass}"
     expires_at = int(record.get("expires_at", 0) or 0)
     exec_start_pre = ""
     if expires_at > 0:
