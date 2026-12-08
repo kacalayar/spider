@@ -33,17 +33,20 @@ COUNTRY_CACHE_TTL_SECONDS = 24 * 60 * 60
 COUNTRY_PAGE_SIZE = 40
 USER_PORT_START = 32000
 USER_PORT_END = 32999
-HTTPS_IP_CHECK_URLS = [
-    ("httpbin.org", "https://httpbin.org/ip"),
-    ("cloudflare.trace", "https://www.cloudflare.com/cdn-cgi/trace"),
+# Spider EULA (https://spider.cloud/eula#blocked-targets) strictly forbids
+# routing IP-lookup / IP-trace URLs through proxy.spider.cloud.
+# Only use normal, non-IP-lookup targets for proxy health checks.
+HTTPS_PROXY_CHECK_URLS = [
+    ("example.com", "https://example.com/"),
+    ("iana.org", "https://www.iana.org/"),
+]
+HTTP_PROXY_CHECK_URLS = [
+    ("example.com", "http://example.com/"),
+]
+# Used ONLY directly from the VPS (never through Spider proxy) to detect VPS IP.
+DIRECT_VPS_IP_URLS = [
     ("api.ipify", "https://api.ipify.org?format=json"),
     ("icanhazip", "https://icanhazip.com"),
-]
-HTTP_IP_CHECK_URLS = [
-    ("httpbin.org", "http://httpbin.org/ip"),
-    ("cloudflare.trace", "http://www.cloudflare.com/cdn-cgi/trace"),
-    ("api.ipify", "http://api.ipify.org?format=json"),
-    ("icanhazip", "http://icanhazip.com"),
 ]
 FRAUD_CHECK_URL_TEMPLATE = "https://proxycheck.io/v2/{ip}?risk=1&vpn=1&asn=1&node=1&time=1"
 SPIDER_CREDITS_URL = "https://api.spider.cloud/data/credits"
@@ -1264,6 +1267,60 @@ def fetch_ip(opener, url, timeout):
     return {"ok": True, "ip": ip, "raw": body.strip(), "error": "", "url": url}
 
 
+def fetch_reachable(opener, url, timeout):
+    request = urllib.request.Request(
+        url,
+        headers={"User-Agent": "spider-bridge-bot/1.0"},
+    )
+    try:
+        if opener is None:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                status = getattr(response, "status", response.getcode())
+                response.read(256)
+        else:
+            with opener.open(request, timeout=timeout) as response:
+                status = getattr(response, "status", response.getcode())
+                response.read(256)
+    except urllib.error.HTTPError as exc:
+        body = exc.read(240).decode("utf-8", errors="replace").strip() if exc.fp else ""
+        err = f"HTTP Error {exc.code}: {exc.reason}"
+        if body:
+            err = f"{err} {body}"
+        return {"ok": False, "ip": "", "status": f"HTTP {exc.code}", "raw": body, "error": err, "url": url}
+    except Exception as exc:
+        return {"ok": False, "ip": "", "status": "", "raw": "", "error": str(exc), "url": url}
+
+    ok = 200 <= int(status or 0) < 400
+    return {
+        "ok": ok,
+        "ip": "",
+        "status": f"HTTP {status}",
+        "raw": "",
+        "error": "" if ok else f"unexpected status HTTP {status}",
+        "url": url,
+    }
+
+
+def fetch_first_reachable(opener, candidates, timeout):
+    failures = []
+    for label, url in candidates:
+        result = fetch_reachable(opener, url, timeout)
+        result["target"] = label
+        if result["ok"]:
+            return result
+        failures.append(f"{label}: {result.get('error') or 'failed'}")
+
+    return {
+        "ok": False,
+        "ip": "",
+        "status": "",
+        "raw": "",
+        "error": " | ".join(failures)[-1500:],
+        "url": "",
+        "target": "all",
+    }
+
+
 def fetch_first_ip(opener, candidates, timeout):
     failures = []
     for label, url in candidates:
@@ -1549,7 +1606,7 @@ def open_spider_proxy_socket(env, timeout=12):
 
 def direct_spider_http_check(env):
     failures = []
-    for label, url in HTTP_IP_CHECK_URLS:
+    for label, url in HTTP_PROXY_CHECK_URLS:
         sock = None
         try:
             parsed_url = urllib.parse.urlsplit(url)
@@ -1568,20 +1625,16 @@ def direct_spider_http_check(env):
             )
             sock.sendall(request.encode("ascii"))
             parsed = parse_http_response(read_http_response(sock))
-            ip = extract_ip_from_body(parsed["body"])
-            ok = parsed["code"] == 200 and bool(ip) and is_global_ip(ip)
+            ok = 200 <= parsed["code"] < 400
             if ok:
                 return {
                     "ok": True,
-                    "ip": ip,
+                    "ip": "",
                     "status": parsed["status_line"],
                     "error": "",
                     "target": label,
                 }
-            if ip and not is_global_ip(ip):
-                error = f"non-public IP returned: {ip}"
-            else:
-                error = f"{parsed['status_line']} {parsed['body'][:240]}".strip()
+            error = f"{parsed['status_line']} {parsed['body'][:240]}".strip()
             failures.append(f"{label}: {sanitize_text(error, env)}")
         except Exception as exc:
             failures.append(f"{label}: {sanitize_text(str(exc), env)}")
@@ -1603,7 +1656,7 @@ def direct_spider_http_check(env):
 
 def direct_spider_connect_check(env):
     failures = []
-    for label, url in HTTPS_IP_CHECK_URLS:
+    for label, url in HTTPS_PROXY_CHECK_URLS:
         sock = None
         try:
             parsed_url = urllib.parse.urlsplit(url)
@@ -1759,20 +1812,16 @@ def direct_spider_socks5_fetch_ip(env, candidates, timeout=20):
             )
             sock.sendall(request.encode("ascii"))
             parsed = parse_http_response(read_http_response(sock))
-            ip = extract_ip_from_body(parsed["body"])
-            ok = parsed["code"] == 200 and bool(ip) and is_global_ip(ip)
+            ok = 200 <= parsed["code"] < 400
             if ok:
                 return {
                     "ok": True,
-                    "ip": ip,
+                    "ip": "",
                     "status": parsed["status_line"],
                     "error": "",
                     "target": label,
                 }
-            if ip and not is_global_ip(ip):
-                error = f"non-public IP returned: {ip}"
-            else:
-                error = f"{parsed['status_line']} {parsed['body'][:240]}".strip()
+            error = f"{parsed['status_line']} {parsed['body'][:240]}".strip()
             failures.append(f"{label}: {sanitize_text(error, env)}")
         except Exception as exc:
             failures.append(f"{label}: {sanitize_text(str(exc), env)}")
@@ -1795,8 +1844,8 @@ def direct_spider_socks5_fetch_ip(env, candidates, timeout=20):
 def direct_spider_checks(env):
     if upstream_scheme(env) == "socks5":
         return {
-            "connect": direct_spider_socks5_fetch_ip(env, HTTPS_IP_CHECK_URLS),
-            "http": direct_spider_socks5_fetch_ip(env, HTTP_IP_CHECK_URLS),
+            "connect": direct_spider_socks5_fetch_ip(env, HTTPS_PROXY_CHECK_URLS),
+            "http": direct_spider_socks5_fetch_ip(env, HTTP_PROXY_CHECK_URLS),
         }
 
     return {
@@ -1813,13 +1862,13 @@ def proxy_live_check(env, include_direct=True):
         }
     )
     proxy_opener = urllib.request.build_opener(proxy_handler)
-    https = fetch_first_ip(proxy_opener, HTTPS_IP_CHECK_URLS, timeout=25)
-    http = fetch_first_ip(proxy_opener, HTTP_IP_CHECK_URLS, timeout=25)
+    https = fetch_first_reachable(proxy_opener, HTTPS_PROXY_CHECK_URLS, timeout=25)
+    http = fetch_first_reachable(proxy_opener, HTTP_PROXY_CHECK_URLS, timeout=25)
 
     direct = None
     if include_direct:
         direct_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        direct = fetch_first_ip(direct_opener, HTTPS_IP_CHECK_URLS, timeout=12)
+        direct = fetch_first_ip(direct_opener, DIRECT_VPS_IP_URLS, timeout=12)
 
     return {"https": https, "http": http, "direct": direct}
 
@@ -1888,16 +1937,17 @@ def format_url_test(result):
 
 
 def format_single_check(label, result):
-    if result["ok"] and result["ip"]:
-        target = f" via {result.get('target')}" if result.get("target") else ""
+    target = f" via {result.get('target')}" if result.get("target") else ""
+    if result["ok"] and result.get("ip"):
         return [
             f"{label}: ✅ <code>OK</code>",
             f"{label} exit IP{escape(target)}: <code>{escape(result['ip'])}</code>",
         ]
     if result["ok"]:
+        detail = result.get("status") or "OK"
         return [
-            f"{label}: ⚠️ <code>UNKNOWN</code>",
-            f"{label} response: <code>{escape(result['raw'] or result['error'] or 'empty response')}</code>",
+            f"{label}: ✅ <code>OK</code>",
+            f"{label} status{escape(target)}: <code>{escape(detail)}</code>",
         ]
     return [
         f"{label}: ❌ <code>FAIL</code>",
@@ -2056,14 +2106,11 @@ def diagnostic_text(env):
 def status_text(env):
     country = env.get("SPIDER_COUNTRY_CODE") or "default"
     check = proxy_live_check(env, include_direct=True)
-    exit_ip, exit_source = status_exit_ip(check)
-    fraud = fetch_fraud_score(exit_ip) if exit_ip else {"ok": False, "ip": "", "error": "exit IP belum tersedia"}
     balance = fetch_spider_credits(env)
     engine = bridge_engine(env)
     service_label = proxy_service_label(env)
     service_name = proxy_service_name(env)
     proxy = proxy_line(env)
-    exit_line = f"{exit_ip} via {exit_source}" if exit_ip else "unavailable"
     return f"""🕷️ <b>Spider Bridge Status</b>
 
 ⚙️ Engine: <code>{escape(engine)}</code>
@@ -2074,10 +2121,6 @@ def status_text(env):
 
 <blockquote>📋 Proxy siap dipakai
 {escape(proxy)}</blockquote>
-
-🌐 Exit IP: <code>{escape(exit_line)}</code>
-🛡️ <b>Fraud / Risk</b>
-{format_fraud_score(fraud)}
 
 💳 <b>Spider Balance</b>
 {format_spider_credits(balance)}
@@ -2093,10 +2136,7 @@ def user_status_text(env, user_id, record):
     cfg = user_config_env(env, record)
     country = cfg.get("SPIDER_COUNTRY_CODE") or "default"
     check = proxy_live_check(cfg, include_direct=True)
-    exit_ip, exit_source = status_exit_ip(check)
-    fraud = fetch_fraud_score(exit_ip) if exit_ip else {"ok": False, "ip": "", "error": "exit IP belum tersedia"}
     proxy = proxy_line(cfg)
-    exit_line = f"{exit_ip} via {exit_source}" if exit_ip else "unavailable"
     return f"""<b>Spider Bridge User Status</b>
 
 Telegram ID: <code>{escape(user_id)}</code>
@@ -2107,10 +2147,6 @@ Expired: <code>{escape(format_expiry(record.get("expires_at", 0)))}</code>
 
 <blockquote>Proxy Anda
 {escape(proxy)}</blockquote>
-
-Exit IP: <code>{escape(exit_line)}</code>
-<b>Fraud / Risk</b>
-{format_fraud_score(fraud)}
 
 Local user: <code>{escape(cfg.get("LOCAL_PROXY_USER", ""))}</code>
 Spider pool: <code>{escape(cfg.get("SPIDER_PROXY_TYPE", "default"))}</code>
